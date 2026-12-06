@@ -1,0 +1,9 @@
+numpy
+pandas
+scikit-learn
+scipy
+matplotlib
+joblib
+nbformat
+nbclient
+ipykernel

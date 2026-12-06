@@ -1,0 +1,252 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1.8cm,top=1.6cm,bottom=1.7cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{titlesec}
+\usepackage{caption}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\titleformat{\section}{\large\bfseries}{}{0pt}{}
+\titlespacing*{\section}{0pt}{7pt}{2pt}
+\setlist[itemize]{nosep,leftmargin=1.2em}
+\captionsetup{font=small,skip=2pt}
+\renewcommand{\arraystretch}{1.02}
+\newcommand{\ug}{$\mu$g\,m$^{-3}$}
+\newcommand{\id}[1]{\texttt{\small #1}}
+\newcommand{\q}[1]{\textbf{#1}}
+\pagestyle{plain}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries CS771 Mini-Project 1\par}
+\vspace{3pt}
+{\large\bfseries Next-Day PM2.5 Forecasting and Mapping\par}
+\vspace{5pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}ccccc}
+Ashish Gautam & Vaibhav Kalyan & Kartik Agrawal & Rishi Gupta & Aditya Goel \\
+240210 & 241125 & 240526 & 240869 & 240056 \\
+\end{tabular*}
+\end{center}
+\vspace{2pt}
+
+The final model, kernel ridge on 34 selected features, reaches a validation RMSE of \textbf{28.63 \ug}, against 29.58 for the required ridge and 32.75 for persistence. All are scored on every station and every noon target from 1 Sep to 30 Nov 2024 (91 days $\times$ 468 stations = 42,588 forecasts). All errors below are in \ug.
+
+\begin{center}\small\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccccc}
+\toprule
+Method & All RMSE & All MAE & Sep RMSE / MAE & Oct RMSE / MAE & Nov RMSE / MAE \\
+\midrule
+Persistence & 32.75 & 17.47 & 23.33 / 8.91 & 20.22 / 11.97 & 47.81 / 31.70 \\
+Ridge, Part 1 (29 features) & 29.58 & 18.16 & 20.34 / 10.35 & 19.36 / 13.46 & 43.06 / 30.81 \\
+Linear ridge, Part 2 (34 features) & 28.97 & 16.66 & 19.87 / 8.83 & 17.53 / 11.37 & 42.83 / 29.96 \\
+\textbf{Kernel ridge, Part 2 final} & \textbf{28.63} & \textbf{16.80} & \textbf{19.87 / 9.18} & \textbf{17.79 / 11.83} & \textbf{42.02 / 29.55} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\q{Protocol.} At 12:00 IST on day $d$ we forecast 12:00 on day $d+1$ using only readings at or before the issue time. The split is by target date: train 1 Jan--31 Aug, validate 1 Sep--30 Nov, never shuffled. Part 1 uses 242 days $\times$ 468 = 113,256 training rows (first target 3 Jan, the first with 24 h of history). Part 2 uses 235 days $\times$ 468 = 109,980 rows (first issue time 9 Jan, because candidate features needed 7 days of history). Scalers, kernel landmarks and station training means are fitted on training rows only.
+
+\section{Part 0: Cleaning the raw Kanpur dataset}
+
+\q{Format.} 5952 rows on a 15-min UTC grid (1 Jul--31 Aug) and 76 sensors. 75 report once an hour at :00; only \id{AC0BFBE34CC7} reports every 15 min. Sensors have data in 76\% (10-digit), 68\% (8-char) and 82\% (12-char) of hours on average. No sensor moves. The 44 \textbf{10-digit} sensors report whole numbers (median 37); the 31 \textbf{8-char} sensors report decimals such as 15.69333333, likely averaged sub-readings (median 33); the one \textbf{12-char} sensor reports whole numbers (median 25).
+
+\q{Hourly table.} Readings are averaged within each hour, labelled by its start: 76 $\times$ 1488 = 113,088 rows. This only changes \id{AC0BFBE34CC7}: its average differs from the :00 reading by 2.6 on average (max 18.5), about 11\% of its level.
+
+\q{Flags.} Each sensor-hour gets one flag, in this order; only \id{ok} readings can be relabelled. Values are never deleted and gaps are not filled (\id{kanpur\_hourly\_clean.csv}).
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}l X r r X}
+\toprule
+\textrm{flag} & rule & readings & sensors & justification \\
+\midrule
+outage & no reading; $<$10\% of sensors report & 8892 & 76 & given; 117 h (5--10 Aug) with zero sensors \\
+missing & no reading in any other hour & 22065 & 76 & --- \\
+error\_code & value = 999 & 136 & 5 & 999 repeats 136$\times$; other values $>$500 occur once \\
+zero & value = 0 & 813 & 21 & not plausible outdoors; 764 come from 2 stuck sensors \\
+stuck & same value $\geq$24 consecutive reported hours & 929 & 7 & given; longest run in other sensors is 22 h \\
+spike & $>$300 and $>$5$\times$ hourly network median & 80 & 25 & extra; network median never exceeds 99 \\
+dropped\_sensor & sensor with $>$50\% of readings flagged & 600 & 2 & given; 73\% and 58\%, next worst 15\% \\
+ok & --- & 79573 & 74 & \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Error codes: \id{1203260075, 1203260084, 1203260086, 1203260125, 1204260025}. Stuck: \id{1203260068, 1203260082, 1203260084, 1203260146, 1204260005, RZGVBSNC, ZQQZB912}. Dropped: \id{1203260082, 1203260068}. \textbf{Barely follow the network} (correlation with the other sensors' hourly median $<$0.5; median 0.74): \id{U8APQDBX, AC0BFBE34CC7, TUOBZVJ0, 1203260084, 1204260010}. These are listed, not flagged, because a local source can also cause a low correlation. A separate 65-hour period on 10--13 Jul has no 10-digit reports; it stays above the 10\% outage threshold.
+
+\q{Calibration.} 21 pairs (10-digit $\to$ nearest 8-char, 1.1--2.8 km), using hours where both are ok. The July fit is 8-char = 21.8 + 0.43 $\cdot$ 10-digit. Pair MAE goes from 11.0 to 10.7 in July, but from 11.9 to \textbf{13.6} in August, and only 3 of 21 pairs improve. \textbf{It does not help.} The families already agree on average (pair bias $\approx$1.6). Sensors 1--3 km apart correlate only 0.35 in July, so most of the disagreement is local variation and noise. That weak correlation flattens the slope, pulling predictions towards the July mean. No correction is applied.
+
+\noindent
+\begin{minipage}[t]{0.56\linewidth}\vspace{0pt}
+\small
+\begin{tabular}{lrrr}
+\toprule
+stage & sensors & readings & missing \\
+\midrule
+raw, 15-min & 76 & 85762 & 81.0\% \\
+hourly & 76 & 82131 & 27.4\% \\
+hourly, ok & 74 & 79573 & 29.6\% \\
+\bottomrule
+\end{tabular}
+
+\vspace{4pt}\normalsize
+The raw 81\% is mostly by design: hourly sensors leave 3 of 4 slots empty. The daily cycle (IST = UTC + 5:30) peaks in the morning (06:30--08:30, $\approx$44) and evening ($\approx$19:30, $\approx$43) and is lowest at 15:30--16:30 ($\approx$35.5), consistent with traffic and a shallow boundary layer.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.41\linewidth}\vspace{0pt}
+\includegraphics[width=\linewidth]{figures/kanpur_daily_cycle.png}
+\end{minipage}
+
+\section{Part 1: Required baselines}
+
+\textbf{Persistence} forecasts tomorrow's noon as today's noon reading. \textbf{Ridge} is one model pooled across stations, \id{Ridge(alpha=1.0)} on 29 unscaled features: the 24 hourly readings $t,\dots,t-23$ h, the mean of the 10 nearest other stations (km conversion from the statement) at $t$ and over 24 h, the network mean at $t$, and sin/cos of $2\pi d/365$ with $d$ counted from 1 Jan to the issue day. Negative forecasts are clipped to 0. Results are in the table at the top.
+
+\q{Does one win on both metrics?} No: ridge wins RMSE (29.58 vs 32.75) and persistence wins MAE (17.47 vs 18.16). Only in November does ridge win both.
+
+\q{Why can a squared-error model lose on absolute error?} Squared error targets the conditional mean, absolute error the median, and PM2.5 is right-skewed. Ridge's pollution-level weights sum to 0.88, so forecasts are pulled towards the Jan--Aug average (46.7). In clean months that means forecasting too high most days: its bias is +5.6 in Sep and +6.9 in Oct ($-$0.04 and $-$0.8 for persistence), and it is closer than persistence on only 36\% and 43\% of station-days. Overall its bias is +5.32 and its median absolute error 11.34, against 8.78. Persistence's errors are instead a few huge misses: its worst 5\% carry 71\% of its squared error. Ridge damps those, which wins RMSE.
+
+\section{Part 2: Improving the forecast}
+
+Everything is computed from readings at or before the issue time. Groups below were chosen by removing one at a time from standardised linear ridge ($\alpha$ from 1 to 10,000): dropping \emph{history} improved RMSE from 29.31 to 28.97, and no further removal helped ($\alpha = 1000$).
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{l r X r}
+\toprule
+group & $n$ & features & $\Delta$RMSE if removed \\
+\midrule
+recent & 10 & value at $t,\dots,t-5$ h; mean, max, min, SD over 24 h & +1.25 \\
+calendar & 4 & sin/cos day of year; sin/cos day of week & +1.19 \\
+station & 3 & 30-day mean; that minus the network's 30-day mean; training-period mean & +0.72 \\
+network & 5 & network mean at $t$, over 24 h, at $t-24$ h, over 7 days; network SD at $t$ & +0.36 \\
+neighbour & 9 & mean within 15/30/60 km: at $t$, over 24 h, at $t-24$ h & +0.16 \\
+trend & 3 & value($t$) $-$ value($t-24$ h); 24 h mean $-$ previous 24 h mean; value($t$) $-$ value($t-3$ h) & +0.02 \\
+\emph{history (removed)} & 13 & same hour on the last 7 days; daily means 2--7 days back & $-$0.34 (linear ridge) \\
+\bottomrule
+\end{tabularx}
+\captionof{table}{Ablation: final kernel model (RMSE 28.63) retrained with the same $\gamma$ and $\alpha$ and one group removed. Positive means the group earns its place.}
+\end{center}
+
+\q{Final model.} Kernel ridge: the 34 standardised features plus 800 RBF features (Nystroem, seed 0), ridge-fitted on the change $y(t+24\,\mathrm{h}) - y(t)$, with today's value added back. Predicting the change shrinks forecasts towards persistence rather than the training mean. $\gamma$ (0.005, 0.02, 0.05) and $\alpha$ (10, 100, 1000) were tuned on validation (best 0.05 and 1000). It beats both baselines on overall RMSE and MAE. Against linear ridge it gains 0.34 RMSE, almost all in November, and is slightly worse on MAE (16.80 vs 16.66).
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+model & train RMSE & val RMSE \\
+\midrule
+ridge, 7 groups, $\alpha = 3000$ & 26.19 & 29.19 \\
+random forest, 7 groups & 17.95 & 31.25 \\
+random forest on change target, 7 groups & 18.34 & 29.93 \\
+linear ridge, 6 groups, $\alpha = 1000$ & 26.42 & 28.97 \\
+\textbf{kernel ridge, 6 groups, change target} & \textbf{26.04} & \textbf{28.63} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\q{What each group added.} \emph{recent} carries the most signal. \emph{calendar} tells the model whether pollution is building or clearing. \emph{station} gives each station its typical level. \emph{network} and \emph{neighbour} overlap with each other and with \emph{recent}: all describe how polluted the nearby air is. \emph{trend} is nearly a linear function of \emph{recent}. These are conditional effects, not unique contributions.
+
+\q{What did not help} (linear ridge, reference 28.97). \emph{history} overlaps recent and station with 13 correlated features. log1p of features and target gave 30.64: clipping removes the sign of trends and the log loss underweights polluted days. Extra issue hours gave 29.89 (every 6 h, 439,920 rows) and 30.32 (every 2 h, 1,319,760 rows), probably because other phases of the daily cycle dilute the noon task. Weighting Jan--Feb $\times$2 / $\times$4 gave 29.05 / 29.36: being winter-like does not make those months transfer to autumn. These reasons are hypotheses.
+
+\q{Did a more flexible model beat ridge?} The forest did not. It fits the training months far better (17.95 vs 26) but is worse on validation (31.25): it memorises Jan--Aug patterns that do not hold in autumn, and a tree cannot predict beyond the targets it saw, which matters when November levels exceed most of Jan--Aug. The change target helps but still loses. Kernel ridge adds smooth non-linearity while keeping regularisation, so its training RMSE (26.04) stays near validation.
+
+\q{What information would help most?} Wind direction and speed, then mixing height or inversions and emission events such as crop-residue burning. These are likely to drive the November episodes where every model makes its largest errors. We have no such data, so this is a hypothesis.
+
+\section{Part 3: Lead time}
+
+\begin{center}\small
+\begin{tabular}{llccc}
+\toprule
+lead & issue & Persistence & Ridge P1 & Final P2 \\
+\midrule
+1 h & 11:00 & 23.95 & 18.95 & 18.95 \\
+3 h & 09:00 & 51.43 & 28.51 & 28.63 \\
+6 h & 06:00 & 66.82 & 34.06 & 30.28 \\
+12 h & 00:00 & 72.74 & 31.97 & 31.27 \\
+24 h & 12:00 ($d$) & 32.75 & 29.58 & 28.63 \\
+\bottomrule
+\end{tabular}\hspace{2em}
+\begin{tabular}{lcc}
+\toprule
+1 h nowcast & RMSE & MAE \\
+\midrule
+Persistence & 23.95 & 10.36 \\
+Ridge P1 & 18.95 & 8.67 \\
+Final P2 & 18.95 & 8.90 \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Validation RMSE, and MAE at 1 h. Target fixed at 12:00 on $d+1$; models refitted per lead with the same settings.}
+\end{center}
+
+\includegraphics[width=\linewidth]{figures/lead_time.png}
+
+\q{Persistence at 1 h vs 24 h and in between.} It is not monotonic: 23.95 at 1 h, 72.74 at 12 h, back to 32.75 at 24 h. The cause is the daily cycle: what matters is whether the issue hour matches noon. In November the network mean is 179 at 00:00, 171 at 06:00, 157 at 09:00 and 105 at noon. The reading overstates the target by 6.37 at 1 h, 23.17 at 3 h, 35.00 at 6 h and 40.19 at 12 h, but by only $-$0.47 at 24 h, which sits at the same phase. A shallow night-time mixing layer would fit this, though we have no weather data to show it.
+
+\q{Do the learned models behave the same way?} Partly. Each refit learns the step from its issue hour to noon, so the swing is far smaller: 18.95--31.27 for the final model, against 23.95--72.74. A small dip at 24 h remains. Ridge is worst at 6 h and the final model at 12 h.
+
+\q{Which lead for a public warning?} 24 h, issued at 12:00 the day before, with a 1-hour update at 11:00. It gives people a day to plan and costs 9.68 RMSE and 7.90 MAE against 1 h (28.63 vs 18.95; 16.80 vs 8.90). The 3 h lead ties with 24 h and 6--12 h are worse, so issuing later gives up warning time and buys nothing. November is the weak spot: 42.02 at 24 h against 23.80 at 1 h. The final model was tuned at 24 h only, which may favour that lead slightly.
+
+\section{Part 4: Forecast maps vs observed maps}
+
+Station values go to the 3,396 grid points by IDW (power 2, all 468 stations, km from the statement). One weight matrix serves observed values and both forecasts, so map differences come only from the forecasts. Each row shares a colour scale across its first three panels; the error panel has its own zero-centred scale; scales differ between days.
+
+\includegraphics[width=\linewidth]{figures/report_map_clean.png}
+
+\includegraphics[width=\linewidth]{figures/report_map_polluted.png}
+
+\includegraphics[width=\linewidth]{figures/report_map_worst_forecast.png}
+
+\begin{center}\small
+\begin{tabular}{llcccc}
+\toprule
+day & why chosen & network mean & station RMSE & map RMSE & pattern $r$ \\
+ & & & final / pers. & final / pers. & final / pers. \\
+\midrule
+15 Sep & clean: lowest network mean & 7.9 & 19.94 / 27.28 & 13.47 / 13.06 & 0.54 / 0.41 \\
+27 Nov & polluted: highest, excluding worst day & 175.0 & 65.95 / 71.67 & 36.75 / 41.67 & 0.58 / 0.51 \\
+29 Nov & worst: highest final station RMSE & 76.6 & 85.28 / 112.01 & 70.50 / 86.70 & 0.29 / 0.49 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On 15 Sep the forecast is about 12 too high across the state. On 27 Nov it under-forecasts by about 22. On 29 Nov the air cleared quickly (network mean 159 on 28 Nov, 77 on 29 Nov) and both forecasts stayed too high.
+
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+mean of 91 days & station RMSE & map RMSE & pattern correlation & pooled station RMSE \\
+\midrule
+Persistence & 28.57 & 15.37 & 0.58 & 32.75 \\
+Kernel ridge, final & 25.12 & 14.25 & 0.60 & 28.63 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The final model wins 67 of 91 days on station RMSE, 58 on map RMSE and 53 on pattern correlation. Pooled RMSE takes one root over all station-days, so it differs from the mean of daily values.
+
+\q{Which RMSE is better, and which to quote?} Map RMSE is lower on all 91 days, but quote \textbf{station RMSE and MAE} (28.63, 16.80). IDW blends nearby stations, so errors partly cancel and both maps are smoothed the same way. That is one estimate compared with another, not evidence of accuracy between stations; station scores compare forecasts with real readings.
+
+\q{In what sense is the observed map not ground truth?} Only the 468 station points are measured; every other cell is an estimate, with no physics between stations. Round spots around single stations come from IDW, not plumes. Readings come from low-cost sensors with unmarked upstream gap-filling. Map scores also use the same stations as the forecasts, so they are not an independent check.
+
+\q{Good pattern correlation but poor RMSE?} Right places, wrong level. The observed map plus a constant 50 has correlation 1.00 and RMSE 50. A real case is 11 Nov: pattern 0.88 but map RMSE 29.60, twice the average, with bias $-$23.2. The two measures pick different winners on 31 of 91 days. RMSE matters more for a warning, since alerts depend on actual concentration and a right pattern at the wrong level can miss or falsely raise one. We did not evaluate alert thresholds.
+
+\section{Part 5: Hidden December test}
+
+The submission is the Part 2 kernel ridge, unchanged except for the training period: 326 days $\times$ 468 = 152,568 rows (targets to 30 Nov). The scaler, Nystroem landmarks, ridge weights and station means are refitted on that period. \id{submission/forecast.py} loads \id{model.pkl} (plain numpy arrays) and \id{bihar\_stations.csv} once, computes features only from rows at or before the issue time, and fits nothing.
+
+\q{Checks.} The supplied checker passes all 30 calls (median 0.20 s, max 1.02 s; limit 10 s). forecast.py matches the notebook pipeline to 1e-13. Forecasts do not change when rows after the issue time are replaced by noise or when station columns are shuffled, and the input is not modified. Calls at 30 Nov and at 29 Dec (with history simulated by copying November) return 468 finite forecasts. The checker's November RMSE (40.80 vs 47.81 for persistence) is \textbf{not} a test score, since November is now in training. No December score exists; the out-of-sample evidence is validation, including November (42.02 vs 47.81). The main risks are that December is the one month the refit has not seen, and that a sudden clean-out like 28--29 Nov can dominate a 30-day RMSE.
+
+\section{Limitations and reproducibility}
+
+Groups, $\alpha$, $\gamma$ and the model family were all chosen on Sep--Nov, so the validation scores are optimistic and the kernel's 0.34 gain may partly fit validation noise. Its gain is in November; it loses to persistence on September MAE (9.18 vs 8.91). Nearby stations and consecutive days are correlated. Bihar gaps were filled upstream and are unmarked, so neighbour features may partly learn that filling. Kanpur zero and spike rules are judgement calls, and the pairing cannot separate device bias from spatial differences. Seeds are fixed. \id{main.ipynb} holds Parts 0--5 and runs top to bottom on Python 3.12 (41 code cells, no errors, about 21 minutes on a laptop); forest scores vary by about 0.06 between machines.
+
+\section{Use of AI tools}
+
+The group discussed the possibility of building our own models and used Claude (Anthropic) to compare the RMSE of different models. Claude was also used for the Part 0 cleaning, and to switch the final model to kernel ridge (notebook, submission and report text), re-run and verify the notebook and checker, merge Part 0 into the notebook, write the Part 5 section, and shorten this report and convert it to LaTeX. Apart from Claude, OpenAI Codex was used to write the code for the Part 4 heat maps. The numerical results were computed by the included Python code and checked against exported artifacts. The supplied solution was an input to this work; its earlier AI-use history is not known. Group members remain responsible for understanding and verifying the submitted analysis and explaining it in the viva.
+
+\end{document}
